@@ -28,12 +28,13 @@ The method follows the author's replication package ([openICPSR 246171-V1](https
 | Step | What is done |
 |---|---|
 | Data | 8 euro-area monthly series, 1999M01–2019M12, from [dkaenzig/carbonpolicyshocks](https://github.com/dkaenzig/carbonpolicyshocks): HICP energy, GHG emissions, HICP, industrial production, two-year rate, unemployment rate, real EUROSTOXX50, real Brent. Log levels ×100, except the two rates. |
-| Model | VAR(6) in levels with a constant and a dummy for 2011M07–2012M03, estimated by OLS. |
+| Model | VAR(6) in levels with a constant and a dummy for 2011M07–2012M03, estimated by OLS (QR decomposition, as Matlab's backslash). |
 | Instrument | Monthly carbon policy surprise, set to zero before 2005. |
 | Identification | 2SLS of the VAR residuals on the HICP energy residual, instrumented by the surprise. The shock raises energy prices by 1% on impact. |
 | Bootstrap | Residual-based moving-block bootstrap (Jentsch and Lunsford, 2019): 10,000 draws, block length 20. The surprise is centred over its non-zero values, and draws with fewer than 15 surprises are redrawn. |
+| Random numbers | The same as the author's: Matlab's `rng(123)` stream, reproduced in R (see below). |
 | Bias correction | Point estimate = 2 × OLS − bootstrap median. |
-| Bands | Hall percentile intervals at 68% and 90%: 2 × OLS − bootstrap quantiles. |
+| Bands | Hall percentile intervals at 68% and 90%: 2 × OLS − bootstrap quantiles, computed with Matlab's quantile rule (R's `type = 5`). |
 | Shock series | Stock and Watson (2018), built with the bias-corrected impact vector. |
 
 ## Results
@@ -49,9 +50,13 @@ The method follows the author's replication package ([openICPSR 246171-V1](https
 | Industrial production, trough | −0.87% (month 15) | −0.87% (month 15) | nearly −1% |
 | HICP, peak | +0.17% (month 1) | +0.17% (month 1) | nearly +0.2% |
 | Unemployment rate, peak | +0.14 pp (month 25) | +0.14 pp (month 25) | about +0.15 pp |
-| Real stock prices, trough | −2.73% (month 5) | −2.75% (month 5) | nearly −3% |
+| Real stock prices, trough | −2.75% (month 5) | −2.75% (month 5) | nearly −3% |
 
-Compared with the responses saved in the author's package, our point estimates differ by at most about 1% of the width of the 90% band, at every horizon and for every variable. The bands are as wide as the author's, to within 3%. The remaining gaps come from the random draws of the bootstrap: the author's MATLAB code and this R script use different random-number streams.
+Compared with the responses and bands saved in the author's package (`IRFsbase.mat`), the replication agrees at every horizon and for every variable to within 3 × 10⁻⁵, the largest gap being on the oil-price bands, whose values go up to 13. The shock series differs from the published one by at most 4 × 10⁻⁶. The data and the instrument are identical to the author's down to the last digit, and so are the bootstrap draws. The only differences left are the rounding errors of floating-point arithmetic, which Matlab and R accumulate differently over 10,000 simulations of a VAR in levels.
+
+### Same random numbers as Matlab
+
+The author's code calls `rng(123)` and draws the block starts as `ceil(227 * rand(13, 1))`. Matlab and R both use the Mersenne Twister generator, but they seed it differently and build a uniform draw differently: Matlab takes two 32-bit outputs for each draw, R takes one. The script loads into R the generator state that Matlab's `rng(123)` creates and rebuilds Matlab's draws from R's 32-bit outputs (`matlab_rng()` and `matlab_rand()` in `replicate_kanzig.R`). As a check, `matlab_rng(1); matlab_rand(5)` returns 0.4170, 0.7203, 0.0001, 0.3023, 0.1468, the numbers Matlab's `rng(1); rand(1, 5)` returns.
 
 ### A note on the shock series
 

@@ -28,7 +28,7 @@ cfg <- list(
   bias_corr  = as.logical(Sys.getenv("KANZIG_BIASCORR", "TRUE")),  # 2 * OLS - bootstrap median
   min_proxy  = 15,     # a bootstrap draw needs at least 15 non-zero surprises
   alpha      = c(0.10, 0.32),  # 90% and 68% bands (Hall percentile intervals)
-  seed       = 2026,
+  seed       = 123,    # Matlab's rng(123) in the author's s3a_proxyVAR_baseline.m
   data_dir   = "data",
   out_dir    = "output"
 )
@@ -38,7 +38,6 @@ missing_pkgs <- pkgs[!vapply(pkgs, requireNamespace, logical(1), quietly = TRUE)
 if (length(missing_pkgs) > 0) install.packages(missing_pkgs, repos = "https://cloud.r-project.org")
 suppressPackageStartupMessages({ library(readxl); library(ggplot2) })
 
-set.seed(cfg$seed)
 dir.create(cfg$data_dir, showWarnings = FALSE)
 dir.create(cfg$out_dir, showWarnings = FALSE)
 t_start <- Sys.time()
@@ -100,7 +99,7 @@ fit_var <- function(Y, p, D) {
   Tn <- nrow(Y)
   X  <- cbind(1, D[(p + 1):Tn], lag_matrix(Y, p))
   Yt <- Y[(p + 1):Tn, , drop = FALSE]
-  B  <- solve(crossprod(X), crossprod(X, Yt))
+  B  <- qr.coef(qr(X), Yt)                                # QR, like Matlab's backslash
   list(B = B, U = Yt - X %*% B)
 }
 
@@ -133,6 +132,34 @@ first_stage <- function(u1, z) {
     R2 = 1 - sum(e^2) / sum((u1 - mean(u1))^2))
 }
 
+# Matlab's random numbers, reproduced in R. Matlab's rng(seed) seeds the
+# Mersenne Twister with init_genrand(seed), and rand() builds each draw from two
+# 32-bit outputs (genrand_res53). R uses the same Mersenne Twister, so we load
+# Matlab's initial state into .Random.seed and rebuild Matlab's draws from R's
+# 32-bit outputs. Check: after matlab_rng(1), matlab_rand(3) gives 0.4170,
+# 0.7203, 0.0001, as rng(1); rand(1,3) does in Matlab.
+mul32 <- function(x, a) {                                # x * a mod 2^32, exact in doubles
+  xl <- x %% 65536; xh <- x %/% 65536; al <- a %% 65536; ah <- a %/% 65536
+  (xl * al + ((xh * al + xl * ah) %% 65536) * 65536) %% 2^32
+}
+matlab_rng <- function(seed) {
+  mt <- numeric(624); mt[1] <- seed
+  for (i in 2:624) {
+    x <- mt[i - 1]
+    x <- x - x %% 4 + bitwXor(as.integer(x %% 4), as.integer(x %/% 2^30))  # x xor (x >> 30)
+    mt[i] <- (mul32(x, 1812433253) + (i - 1)) %% 2^32
+  }
+  s <- ifelse(mt >= 2^31, mt - 2^32, mt)                 # as signed 32-bit integers
+  stopifnot(!any(s == -2^31))
+  set.seed(1, kind = "Mersenne-Twister", normal.kind = "Inversion", sample.kind = "Rejection")
+  assign(".Random.seed", c(.Random.seed[1], 624L, as.integer(s)), envir = globalenv())
+  invisible(NULL)
+}
+matlab_rand <- function(n) {                             # n draws of Matlab's rand()
+  y <- floor(runif(2 * n) * 2^32)                        # R's raw 32-bit outputs
+  (y[c(TRUE, FALSE)] %/% 32 * 67108864 + y[c(FALSE, TRUE)] %/% 64) / 9007199254740992
+}
+
 impulse_responses <- function(B, s1, n, p, H) {
   A <- lapply(seq_len(p), function(l) t(B[2 + (l - 1) * n + seq_len(n), , drop = FALSE]))
   Psi <- vector("list", H + 1); Psi[[1]] <- diag(n)
@@ -162,10 +189,11 @@ cmU <- t(vapply(1:l, function(j) colMeans(fit$U[j:(Teff - l + j), , drop = FALSE
 cmz <- vapply(1:l, function(j) { s <- z[j:(Teff - l + j)]; mean(s[s != 0]) - mean(z[z != 0]) }, numeric(1))
 
 message("Bootstrap: ", cfg$nboot, " draws, block length ", l, " ...")
+matlab_rng(cfg$seed)                                     # same random stream as the author
 boot <- array(NA_real_, dim = c(cfg$nboot, cfg$H + 1, n))
 b <- 1
 while (b <= cfg$nboot) {
-  st  <- sample.int(Teff - l + 1, n_blocks, replace = TRUE)
+  st  <- ceiling((Teff - l + 1) * matlab_rand(n_blocks))   # block starts, as in runProxyVAR.m
   idx <- as.vector(outer(0:(l - 1), st, "+"))[1:Teff]
   zb  <- z[idx]
   if (sum(zb != 0) < cfg$min_proxy) next                 # too few surprises: draw again
@@ -179,7 +207,8 @@ while (b <= cfg$nboot) {
 }
 
 ## 6. Bias correction and Hall percentile bands (author's runProxyVAR.m) ---------
-q <- function(pr) apply(boot, c(2, 3), quantile, probs = pr, na.rm = TRUE)
+# Matlab's quantile() interpolates as R's type 5.
+q <- function(pr) apply(boot, c(2, 3), quantile, probs = pr, type = 5, na.rm = TRUE)
 irf_point <- if (cfg$bias_corr) 2 * irf_ols - q(0.5) else irf_ols
 bands <- list(q05 = 2 * irf_ols - q(1 - cfg$alpha[1] / 2), q95 = 2 * irf_ols - q(cfg$alpha[1] / 2),
               q16 = 2 * irf_ols - q(1 - cfg$alpha[2] / 2), q84 = 2 * irf_ols - q(cfg$alpha[2] / 2))
@@ -210,7 +239,7 @@ summary_lines <- c(
   sprintf("Run on %s, %s", format(Sys.time(), "%Y-%m-%d %H:%M"), R.version.string),
   sprintf("Sample 1999M01-2019M12, VAR(%d) in levels, %d usable months, bias correction: %s",
           p, Teff, cfg$bias_corr),
-  sprintf("Bootstrap: %d moving-block draws, block length %d, seed %d", cfg$nboot, l, cfg$seed),
+  sprintf("Bootstrap: %d moving-block draws, block length %d, Matlab's rng(%d) stream", cfg$nboot, l, cfg$seed),
   "",
   "First stage (energy residual on the surprise)        replication   paper",
   sprintf("  robust F-statistic                               %8.2f      16.85", fs["F_robust"]),

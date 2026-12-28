@@ -1,19 +1,19 @@
 Replication of Känzig, The Unequal Economic Consequences of Carbon Pricing (baseline VAR, Figure 3)
-Run on 2026-12-28 14:14, R version 4.5.3 (2026-03-11)
+Run on 2026-12-28 14:23, R version 4.5.3 (2026-03-11)
 Sample 1999M01-2019M12, VAR(6) in levels, 246 usable months, bias correction: TRUE
-Bootstrap: 10000 moving-block draws, block length 20, seed 2026
+Bootstrap: 10000 moving-block draws, block length 20, Matlab's rng(123) stream
 
 First stage (energy residual on the surprise)        replication   paper
   robust F-statistic                                  16.85      16.85
   R-squared (percent)                                  2.38       2.38
 
-Shock series vs Känzig's published shock: correlation 1.0000, largest absolute gap 0.019
+Shock series vs Känzig's published shock: correlation 1.0000, largest absolute gap 0.000
 
 Peak responses to a shock raising HICP energy by 1% on impact (paper, Section 4.1):
   GHG emissions          -0.75 %   at month 14   (paper: about -0.75)
   Industrial production  -0.87 %   at month 15   (paper: nearly -1)
   HICP                    0.17 %   at month  1   (paper: nearly +0.2)
   Unemployment rate       0.14 ppt at month 25   (paper: about +0.15)
-  Stock prices (real)    -2.73 %   at month  5   (paper: nearly -3)
+  Stock prices (real)    -2.75 %   at month  5   (paper: nearly -3)
 
-Run time: 0.5 minutes
+Run time: 0.6 minutes
