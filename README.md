@@ -1,6 +1,6 @@
-# Replication of Känzig, *The Unequal Economic Consequences of Carbon Pricing*
+# Replication and Extensions of Känzig, *The Unequal Economic Consequences of Carbon Pricing*
 
-Group project for **Macroeconometrics and Machine Learning** (A. Simoni, ENSAE Paris, 2026–2027).
+Group project
 
 This repository replicates in R the baseline proxy SVAR of Känzig ([NBER WP 31221](https://doi.org/10.3386/w31221), conditionally accepted at the *American Economic Review*). The target is Figure 3 of the paper: the response of the euro-area economy to a carbon policy shock, identified with high-frequency surprises in EU carbon futures. The replication is the starting point for three extensions, listed below.
 
