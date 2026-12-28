@@ -1,0 +1,47 @@
+== 1. Baseline, step by step ==
+Data: 252 months; 114 event days; 78 months with a non-zero surprise
+Monthly surprise = sum of daily surprises? max gap: 0 
+VAR: 246 usable months, 50 coefficients per equation, largest root 0.9979 
+First stage: robust F = 16.85 (paper 16.85), R2 = 2.38% (paper 2.38%)
+Impact vector s1: 1.000 -0.177 0.155 -0.205 0.014 -0.003 -0.546 3.580 
+Correlation with the published shock: 0.9948
+
+== 2. One ingredient changed at a time ==
+                                       test   corr     F   R2
+                                   Baseline 0.9948 16.85 2.38
+          Sigma divided by T instead of T-k 0.9948 16.85 2.38
+            s1 identified on 2005-2019 only 0.9948 16.83 3.45
+             Brent not deflated by the HICP 0.9948 16.85 2.38
+                            No crisis dummy 0.9829 14.84 2.16
+                       12 lags instead of 6 0.8021  7.86 2.24
+ Residuals from bias-corrected coefficients 0.9053 20.21 2.59
+
+== 3. Is the published shock a combination of OUR residuals? ==
+R2 of the published shock on our 8 VAR residuals: 1.000000
+              variable s1_replication s1_implied_by_published_shock    gap
+         GHG emissions         -0.177                        -0.173 -0.004
+                  HICP          0.155                         0.162 -0.007
+ Industrial production         -0.205                        -0.180 -0.025
+         Two-year rate          0.014                        -0.012  0.026
+          Unemployment         -0.003                         0.001 -0.004
+          Stock prices         -0.546                        -0.648  0.101
+             Oil price          3.580                         3.572  0.009
+ bootstrap_spread gap_in_spreads
+            0.101          -0.04
+            0.035          -0.20
+            0.243          -0.10
+            0.162           0.16
+            0.025          -0.17
+            1.194           0.09
+            2.562           0.00
+
+== 4. Which impact vector reproduces the published shock? ==
+                        candidate   corr
+                Baseline surprise 0.9948
+  Legacy 2023 surprise (Baseline) 0.8477
+       Legacy 2023 surprise (Pct) 0.9185
+ s1 from bias-corrected residuals 0.9936
+                Hall-corrected s1 0.8498
+           Bootstrap median of s1 0.9772
+
+Gap: first-order autocorrelation 0.019; correlation before 2005 0.9947, from 2005 0.9949

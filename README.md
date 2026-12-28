@@ -56,6 +56,15 @@ The first stage and the shock series match the paper exactly or almost exactly (
 
 The uncorrected OLS responses are in the CSV (`point_ols`), and `KANZIG_BIAS=none` turns the correction off. The author's own code is in his replication package on [openICPSR](https://doi.org/10.3886/E246171V1).
 
+## Why the shock correlation is 0.995 and not 1
+
+[`checks/shock_correlation_check.R`](checks/shock_correlation_check.R) tests this; results are in [`output/check_shock_correlation.txt`](output/check_shock_correlation.txt).
+
+- **The VAR is the same as Känzig's.** His published shock is an exact linear combination of our eight VAR residuals: the regression R² is 1.000000. The data, the sample, the lags, the dummy and the residuals are therefore identical.
+- **Only the impact vector differs slightly.** Rebuilding the shock from our residuals requires a slightly different impact vector, mostly for stock prices (−0.65 against our −0.55) and industrial production (−0.18 against −0.21). These gaps are at most 0.2 bootstrap standard deviations, so they are negligible.
+- **Several explanations are ruled out.** None of these changes brings the correlation closer to 1: the variance estimator, the identification sample, deflating Brent, the 2023 surprise series, residuals from a bias-corrected VAR, or a bias-corrected or bootstrap-median impact vector. Dropping the crisis dummy (0.983) or using 12 lags (0.80) moves it further away, which confirms the baseline specification.
+- **The gap is pure noise**: it has no autocorrelation and is the same before and after 2005. The published shock was most likely computed in a slightly different run of the author's code. Its exact cause cannot be identified without that code.
+
 ## Output files
 
 | File | Content |
