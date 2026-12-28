@@ -29,19 +29,20 @@ R2 of the published shock on our 8 VAR residuals: 1.000000
  bootstrap_spread gap_in_spreads
             0.101          -0.04
             0.035          -0.20
-            0.243          -0.10
-            0.162           0.16
+            0.242          -0.10
+            0.163           0.16
             0.025          -0.17
-            1.194           0.09
-            2.562           0.00
+            1.195           0.08
+            2.555           0.00
 
 == 4. Which impact vector reproduces the published shock? ==
-                        candidate   corr
-                Baseline surprise 0.9948
-  Legacy 2023 surprise (Baseline) 0.8477
-       Legacy 2023 surprise (Pct) 0.9185
- s1 from bias-corrected residuals 0.9936
-                Hall-corrected s1 0.8498
-           Bootstrap median of s1 0.9772
+                                  candidate   corr
+                          Baseline surprise 0.9948
+            Legacy 2023 surprise (Baseline) 0.8477
+                 Legacy 2023 surprise (Pct) 0.9185
+           s1 from bias-corrected residuals 0.9936
+                          Hall-corrected s1 0.5857
+                     Bootstrap median of s1 0.9769
+ Author's method: 2 * s1 - bootstrap median 0.9997
 
 Gap: first-order autocorrelation 0.019; correlation before 2005 0.9947, from 2005 0.9949

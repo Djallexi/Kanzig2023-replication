@@ -5,6 +5,9 @@
 #
 #  Reproduces: Figure 3 (impulse responses to a carbon policy shock),
 #              the first-stage statistics, and the monthly shock series.
+#  The method follows the author's replication package (openICPSR 246171-V1,
+#  Codes/Empirics/s3a_proxyVAR_baseline.m and subfiles/runProxyVAR.m),
+#  re-implemented here in R.
 #
 #  HOW TO RUN (one command, nothing to prepare):
 #    in R / RStudio, with this folder as working directory:
@@ -17,18 +20,18 @@
 #  a minute; set the environment variable KANZIG_NBOOT=500 for a quick test.
 # =============================================================================
 
-## 0. Settings ------------------------------------------------------------------
+## 0. Settings (as in the author's baseSettings) ---------------------------------
 cfg <- list(
-  p        = 6,     # VAR lag order (paper: 6)
-  H        = 36,    # horizons shown in Figure 3 (months)
-  nboot    = as.integer(Sys.getenv("KANZIG_NBOOT", "10000")),  # paper: 10,000
-  block    = NA,    # moving-block length; NA = round(5.03 * T^(1/4))
-  bias     = Sys.getenv("KANZIG_BIAS", "hall"),  # "hall" (bootstrap bias correction) or "none"
-  seed     = 2026,
-  data_dir = "data",
-  out_dir  = "output"
+  p          = 6,      # VAR lag order
+  H          = 36,     # horizons shown in Figure 3 (months)
+  nboot      = as.integer(Sys.getenv("KANZIG_NBOOT", "10000")),  # bootstrap draws
+  bias_corr  = as.logical(Sys.getenv("KANZIG_BIASCORR", "TRUE")),  # 2 * OLS - bootstrap median
+  min_proxy  = 15,     # a bootstrap draw needs at least 15 non-zero surprises
+  alpha      = c(0.10, 0.32),  # 90% and 68% bands (Hall percentile intervals)
+  seed       = 2026,
+  data_dir   = "data",
+  out_dir    = "output"
 )
-stopifnot(cfg$bias %in% c("hall", "none"))
 
 pkgs <- c("readxl", "ggplot2")
 missing_pkgs <- pkgs[!vapply(pkgs, requireNamespace, logical(1), quietly = TRUE)]
@@ -50,7 +53,7 @@ for (f in c("dataCPS.xlsx", "carbonPolicyShocks.xlsx")) {
   }
 }
 
-## 2. Build the VAR dataset (Section 3.2 of the paper) ---------------------------
+## 2. Build the VAR dataset (Section 3.2; author's modelVariableSpec.m) ----------
 raw <- as.data.frame(read_excel(file.path(cfg$data_dir, "dataCPS.xlsx"), sheet = "Data"))
 mon <- as.data.frame(read_excel(file.path(cfg$data_dir, "carbonPolicyShocks.xlsx"), sheet = "Monthly"))
 
@@ -58,32 +61,33 @@ var_names <- c("HICP energy", "GHG emissions", "HICP", "Industrial production",
                "Two-year rate", "Unemployment rate", "Stock prices", "Oil price")
 var_units <- c("%", "%", "%", "%", "ppt", "ppt", "%", "%")
 
-# Log levels (x100, so responses read in percent), except the two rates in levels.
+# Log levels x100, except the two rates in levels. Stock and oil prices are
+# deflated by the HICP (real prices), as in the author's code.
 Y <- cbind(
-  100 * log(raw$EKESCPENF_SA),                     # HICP energy
-  100 * log(raw$GHGTotal_IP),                      # GHG emissions (monthly, disaggregated)
-  100 * log(raw$EKCPHARMF_SA),                     # HICP headline
-  100 * log(raw$EKIPTOTG),                         # industrial production
-  raw$EMECB2Y,                                     # two-year rate
-  raw$EKESUNEMO,                                   # unemployment rate
-  100 * log(raw$DJSTO50),                          # EUROSTOXX50
-  100 * log(raw$DCOILBRENTEU / raw$EKCPHARMF_SA)   # Brent price deflated by the HICP
+  100 * log(raw$EKESCPENF_SA),                           # HICP energy
+  100 * log(raw$GHGTotal_IP),                            # GHG emissions (monthly, disaggregated)
+  100 * log(raw$EKCPHARMF_SA),                           # HICP headline
+  100 * log(raw$EKIPTOTG),                               # industrial production
+  raw$EMECB2Y,                                           # two-year rate
+  raw$EKESUNEMO,                                         # unemployment rate
+  100 * log(raw$DJSTO50 / raw$EKCPHARMF_SA * 100),       # real EUROSTOXX50
+  100 * log(raw$DCOILBRENTEU / raw$EKCPHARMF_SA * 100)   # real Brent price
 )
 colnames(Y) <- var_names
-dates <- raw$Date                                  # "1999M01" ... "2019M12"
+dates <- raw$Date                                        # "1999M01" ... "2019M12"
 stopifnot(!anyNA(Y), dates[1] == "1999M01", tail(dates, 1) == "2019M12")
 
 # Instrument: monthly carbon policy surprise, censored to zero before 2005.
 z_full <- mon$Surprise[match(dates, mon$Date)]
 z_full[is.na(z_full)] <- 0
-kanzig_shock <- mon$Shock[match(dates, mon$Date)]  # his published shock, used as a check
+kanzig_shock <- mon$Shock[match(dates, mon$Date)]        # his published shock, used as a check
 
 # Dummy for the European sovereign debt crisis, July 2011 to March 2012.
 D <- as.numeric(dates >= "2011M07" & dates <= "2012M03")
 
 n <- ncol(Y); p <- cfg$p; Tn <- nrow(Y); Teff <- Tn - p
 z <- z_full[(p + 1):Tn]
-lag_rows <- 2 + seq_len(n * p)                      # rows of B holding lag coefficients
+lag_rows <- 2 + seq_len(n * p)                           # rows of B holding lag coefficients
 
 ## 3. Helper functions --------------------------------------------------------------
 lag_matrix <- function(Y, p) {
@@ -103,7 +107,7 @@ fit_var <- function(Y, p, D) {
 # Simulate the VAR forward from the first p observations and given residuals.
 simulate_var <- function(B, Y0, U, D, p) {
   n <- ncol(U); Tn <- nrow(U) + p
-  Acat <- t(B[lag_rows, , drop = FALSE])           # n x (n*p): [A1 A2 ... Ap]
+  Acat <- t(B[lag_rows, , drop = FALSE])                 # n x (n*p): [A1 A2 ... Ap]
   Ys <- matrix(0, Tn, n); Ys[1:p, ] <- Y0
   for (t in (p + 1):Tn) {
     lags <- as.vector(t(Ys[(t - 1):(t - p), , drop = FALSE]))
@@ -113,7 +117,7 @@ simulate_var <- function(B, Y0, U, D, p) {
 }
 
 # External-instrument identification by 2SLS: regress each residual on the
-# energy residual, instrumented by z. Normalisation: s1[1] = 1 (energy +1%).
+# energy residual, instrumented by z (with a constant). Normalisation: s1[1] = 1.
 identify_s1 <- function(U, z) {
   Uc <- sweep(U, 2, colMeans(U)); zc <- z - mean(z)
   as.vector(crossprod(zc, Uc)) / sum(zc * Uc[, 1])
@@ -125,8 +129,7 @@ first_stage <- function(u1, z) {
   b <- as.vector(XtXi %*% crossprod(X, u1)); e <- as.vector(u1 - X %*% b); m <- length(u1)
   V0 <- XtXi %*% crossprod(X * e) %*% XtXi
   c(coef = b[2],
-    F_robust = b[2]^2 / (V0[2, 2] * m / (m - 2)),   # HC1
-    F_ols = b[2]^2 / (sum(e^2) / (m - 2) * XtXi[2, 2]),
+    F_robust = b[2]^2 / (V0[2, 2] * m / (m - 2)),
     R2 = 1 - sum(e^2) / sum((u1 - mean(u1))^2))
 }
 
@@ -147,45 +150,49 @@ fit <- fit_var(Y, p, D)
 s1  <- identify_s1(fit$U, z)
 fs  <- first_stage(fit$U[, 1], z)
 irf_ols <- impulse_responses(fit$B, s1, n, p, cfg$H)
-
-# Shock series (Stock and Watson, 2018): proportional to s1' Sigma^-1 u_t.
-Sigma <- crossprod(fit$U) / (Teff - nrow(fit$B))
-shock <- as.vector(fit$U %*% solve(Sigma, s1))
-shock <- shock / sd(shock)
-ok <- !is.na(kanzig_shock[(p + 1):Tn])
-corr_shock <- cor(shock[ok], kanzig_shock[(p + 1):Tn][ok])
+Sigma <- crossprod(fit$U) / (Teff - nrow(fit$B))         # T - n*p - n_exo
 
 ## 5. Residual-based moving-block bootstrap (Jentsch and Lunsford, 2019) ---------
-# Blocks of (residuals, surprise) are drawn jointly and centred, the VAR is
+# Blocks of (residuals, surprise) are drawn jointly and centred; the VAR is
 # rebuilt recursively, re-estimated, and the shock re-identified in each draw.
-l <- if (is.na(cfg$block)) round(5.03 * Teff^(1 / 4)) else cfg$block
-n_blocks <- ceiling(Teff / l)
-cmU <- t(vapply(1:l, function(j) colMeans(fit$U[j:(Teff - l + j), , drop = FALSE]), numeric(n)))
-cmz <- vapply(1:l, function(j) mean(z[j:(Teff - l + j)]), numeric(1))
+l <- round(5.03 * Teff^(1 / 4)); n_blocks <- ceiling(Teff / l)
 pos <- rep(1:l, n_blocks)[1:Teff]
+cmU <- t(vapply(1:l, function(j) colMeans(fit$U[j:(Teff - l + j), , drop = FALSE]), numeric(n)))
+# The surprise is centred over its non-zero values only, so zeros stay zeros.
+cmz <- vapply(1:l, function(j) { s <- z[j:(Teff - l + j)]; mean(s[s != 0]) - mean(z[z != 0]) }, numeric(1))
 
 message("Bootstrap: ", cfg$nboot, " draws, block length ", l, " ...")
 boot <- array(NA_real_, dim = c(cfg$nboot, cfg$H + 1, n))
-for (b in seq_len(cfg$nboot)) {
+b <- 1
+while (b <= cfg$nboot) {
   st  <- sample.int(Teff - l + 1, n_blocks, replace = TRUE)
   idx <- as.vector(outer(0:(l - 1), st, "+"))[1:Teff]
+  zb  <- z[idx]
+  if (sum(zb != 0) < cfg$min_proxy) next                 # too few surprises: draw again
+  nz  <- zb != 0
+  zb[nz] <- zb[nz] - cmz[pos][nz]
   Ub  <- fit$U[idx, , drop = FALSE] - cmU[pos, , drop = FALSE]
-  zb  <- z[idx] - cmz[pos]
   fb  <- fit_var(simulate_var(fit$B, Y[1:p, ], Ub, D, p), p, D)
   boot[b, , ] <- impulse_responses(fb$B, identify_s1(fb$U, zb), n, p, cfg$H)
   if (b %% 2000 == 0) message("  ", b, " / ", cfg$nboot)
+  b <- b + 1
 }
 
-## 6. Small-sample bias correction (Hall, 1992) and bands --------------------------
-# The OLS responses of a VAR in levels are biased towards too little persistence.
-# The bootstrap estimates that bias; the corrected estimate is 2 * OLS - mean of
-# the draws, and the bootstrap distribution is shifted by the same amount.
-bias_h <- apply(boot, c(2, 3), mean, na.rm = TRUE) - irf_ols
-if (cfg$bias == "none") bias_h[] <- 0
-irf_point <- irf_ols - bias_h
-q <- function(pr) apply(boot, c(2, 3), quantile, probs = pr, na.rm = TRUE) - 2 * bias_h
-bands <- list(q05 = q(0.05), q16 = q(0.16), q84 = q(0.84), q95 = q(0.95))
+## 6. Bias correction and Hall percentile bands (author's runProxyVAR.m) ---------
+q <- function(pr) apply(boot, c(2, 3), quantile, probs = pr, na.rm = TRUE)
+irf_point <- if (cfg$bias_corr) 2 * irf_ols - q(0.5) else irf_ols
+bands <- list(q05 = 2 * irf_ols - q(1 - cfg$alpha[1] / 2), q95 = 2 * irf_ols - q(cfg$alpha[1] / 2),
+              q16 = 2 * irf_ols - q(1 - cfg$alpha[2] / 2), q84 = 2 * irf_ols - q(cfg$alpha[2] / 2))
 colnames(irf_point) <- var_names
+
+# Shock series (Stock and Watson, 2018), built as in the author's code with the
+# bias-corrected impact vector and unit normalisation.
+b1 <- irf_point[1, ]
+w  <- solve(Sigma, b1)
+shock <- as.vector(fit$U %*% w) / as.numeric(t(b1) %*% w)
+pub <- kanzig_shock[(p + 1):Tn]; ok <- !is.na(pub)
+corr_shock <- cor(shock[ok], pub[ok])
+maxdiff_shock <- max(abs(shock[ok] - pub[ok]))
 
 ## 7. Tables ------------------------------------------------------------------------
 irf_tab <- do.call(rbind, lapply(seq_len(n), function(i) data.frame(
@@ -193,8 +200,7 @@ irf_tab <- do.call(rbind, lapply(seq_len(n), function(i) data.frame(
   point = irf_point[, i], point_ols = irf_ols[, i], q05 = bands$q05[, i], q16 = bands$q16[, i],
   q84 = bands$q84[, i], q95 = bands$q95[, i])))
 write.csv(irf_tab, file.path(cfg$out_dir, "irf_carbon_policy_shock.csv"), row.names = FALSE)
-write.csv(data.frame(date = dates[(p + 1):Tn], surprise = z, shock_replicated = shock,
-                     shock_kanzig = kanzig_shock[(p + 1):Tn]),
+write.csv(data.frame(date = dates[(p + 1):Tn], surprise = z, shock_replicated = shock, shock_kanzig = pub),
           file.path(cfg$out_dir, "shock_series.csv"), row.names = FALSE)
 
 peak <- function(i, fun) { v <- irf_point[, i]; k <- if (fun == "min") which.min(v) else which.max(v)
@@ -203,21 +209,22 @@ summary_lines <- c(
   "Replication of Känzig, The Unequal Economic Consequences of Carbon Pricing (baseline VAR, Figure 3)",
   sprintf("Run on %s, %s", format(Sys.time(), "%Y-%m-%d %H:%M"), R.version.string),
   sprintf("Sample 1999M01-2019M12, VAR(%d) in levels, %d usable months, bias correction: %s",
-          p, Teff, cfg$bias),
+          p, Teff, cfg$bias_corr),
   sprintf("Bootstrap: %d moving-block draws, block length %d, seed %d", cfg$nboot, l, cfg$seed),
   "",
   "First stage (energy residual on the surprise)        replication   paper",
   sprintf("  robust F-statistic                               %8.2f      16.85", fs["F_robust"]),
   sprintf("  R-squared (percent)                              %8.2f       2.38", 100 * fs["R2"]),
   "",
-  sprintf("Correlation of the replicated shock with Känzig's published shock: %.3f", corr_shock),
+  sprintf("Shock series vs Känzig's published shock: correlation %.4f, largest absolute gap %.3f",
+          corr_shock, maxdiff_shock),
   "",
   "Peak responses to a shock raising HICP energy by 1% on impact (paper, Section 4.1):",
   paste("  GHG emissions        ", peak(2, "min"), "  (paper: about -0.75)"),
   paste("  Industrial production", peak(4, "min"), "  (paper: nearly -1)"),
   paste("  HICP                 ", peak(3, "max"), "  (paper: nearly +0.2)"),
   paste("  Unemployment rate    ", peak(6, "max"), "  (paper: about +0.15)"),
-  paste("  Stock prices         ", peak(7, "min"), "  (paper: nearly -3)"),
+  paste("  Stock prices (real)  ", peak(7, "min"), "  (paper: nearly -3)"),
   "",
   sprintf("Run time: %.1f minutes", as.numeric(difftime(Sys.time(), t_start, units = "mins"))))
 writeLines(summary_lines, file.path(cfg$out_dir, "results_summary.txt"))
@@ -258,13 +265,13 @@ fig_s <- ggplot(sdf, aes(date, z)) +
 ggsave(file.path(cfg$out_dir, "fig_surprise_series.png"), fig_s, width = 7.2, height = 3.6, dpi = 300)
 
 cdf <- data.frame(date = as.Date(paste0(substr(dates[(p + 1):Tn], 1, 4), "-", substr(dates[(p + 1):Tn], 6, 7), "-01")),
-                  Replication = shock, Kanzig = as.vector(scale(kanzig_shock[(p + 1):Tn])))
+                  Replication = shock, Kanzig = pub)
 fig_c <- ggplot(cdf, aes(date)) +
   geom_line(aes(y = Kanzig, colour = "Känzig's published shock"), linewidth = 0.5) +
   geom_line(aes(y = Replication, colour = "Replication"), linewidth = 0.5, linetype = "22") +
   scale_colour_manual(NULL, values = c("Känzig's published shock" = "grey30", "Replication" = "#e6550d")) +
-  labs(x = NULL, y = "Standardised shock",
-       title = sprintf("Replicated vs published carbon policy shock (correlation %.3f)", corr_shock)) +
+  labs(x = NULL, y = "Shock (unit normalisation)",
+       title = sprintf("Replicated vs published carbon policy shock (correlation %.4f)", corr_shock)) +
   theme_minimal(base_size = 11) +
   theme(legend.position = "top", panel.grid.minor = element_blank(), plot.title.position = "plot")
 ggsave(file.path(cfg$out_dir, "fig_shock_check.png"), fig_c, width = 7.2, height = 3.6, dpi = 300)

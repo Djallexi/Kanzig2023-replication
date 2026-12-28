@@ -1,6 +1,7 @@
 # =============================================================================
-#  Why is the replicated shock correlated 0.995, and not 1, with Känzig's
-#  published shock?
+#  Why is a shock built with the OLS impact vector correlated 0.995, and not 1,
+#  with Känzig's published shock? (Answer: he builds it with the bias-corrected
+#  impact vector, 2 * OLS - bootstrap median; see section 4.)
 #
 #  Run from the repository folder:   Rscript checks/shock_correlation_check.R
 #  Writes output/check_shock_correlation.txt
@@ -106,12 +107,14 @@ s1_pub <- as.vector(Sigma %*% coef(fit_pub)); s1_pub <- s1_pub / s1_pub[1]
 
 # Robust sampling spread of s1 from the moving-block bootstrap
 l <- 20; Teff <- nrow(U); nbk <- ceiling(Teff / l); pos <- rep(1:l, nbk)[1:Teff]
-cmU <- t(sapply(1:l, function(j) colMeans(U[j:(Teff - l + j), ]))); cmz <- sapply(1:l, function(j) mean(z[j:(Teff - l + j)]))
+cmU <- t(sapply(1:l, function(j) colMeans(U[j:(Teff - l + j), ])))
+cmz <- sapply(1:l, function(j) { s <- z[j:(Teff - l + j)]; mean(s[s != 0]) - mean(z[z != 0]) })  # as in the author's code
 S1 <- matrix(NA, 2000, 8)
 for (b in 1:2000) {
   st <- sample.int(Teff - l + 1, nbk, replace = TRUE); idx <- as.vector(outer(0:(l - 1), st, "+"))[1:Teff]
+  zb <- z[idx]; nz <- zb != 0; zb[nz] <- zb[nz] - cmz[pos][nz]
   fb <- fit_var(sim(f0$B, U[idx, ] - cmU[pos, ]), p, D)
-  S1[b, ] <- s1_of(fb$U, z[idx] - cmz[pos])
+  S1[b, ] <- s1_of(fb$U, zb)
 }
 spread <- apply(S1, 2, IQR) / 1.349
 tab <- data.frame(variable = c("HICP energy", "GHG emissions", "HICP", "Industrial production",
@@ -132,6 +135,7 @@ for (sh in c("Baseline", "Pct")) {
 cand[["s1 from bias-corrected residuals"]] <- s1_of(U_bc, z)
 cand[["Hall-corrected s1"]] <- 2 * s1 - colMeans(S1)
 cand[["Bootstrap median of s1"]] <- apply(S1, 2, median)
+cand[["Author's method: 2 * s1 - bootstrap median"]] <- 2 * s1 - apply(S1, 2, median)
 print(data.frame(candidate = names(cand),
                  corr = round(sapply(cand, function(s) shock_corr(U, s, Sigma)), 4), row.names = NULL), row.names = FALSE)
 

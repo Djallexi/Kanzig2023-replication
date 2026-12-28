@@ -2,11 +2,11 @@
 
 Group project for **Macroeconometrics and Machine Learning** (A. Simoni, ENSAE Paris, 2026–2027).
 
-This repository replicates the baseline proxy SVAR of Känzig ([NBER WP 31221](https://doi.org/10.3386/w31221), conditionally accepted at the *American Economic Review*), that is Figure 3 of the paper: the response of the euro-area economy to a carbon policy shock identified with high-frequency surprises in EU carbon futures. It is the starting point for three extensions (below).
+This repository replicates in R the baseline proxy SVAR of Känzig ([NBER WP 31221](https://doi.org/10.3386/w31221), conditionally accepted at the *American Economic Review*). The target is Figure 3 of the paper: the response of the euro-area economy to a carbon policy shock, identified with high-frequency surprises in EU carbon futures. The replication is the starting point for three extensions, listed below.
 
 ## Run it
 
-One file does everything: it downloads the data, estimates the model and writes all results.
+One file does everything: it downloads the data, estimates the model and writes all the results.
 
 ```r
 # R >= 4.1, from this folder (packages readxl and ggplot2 are installed if missing)
@@ -19,51 +19,46 @@ or, in a terminal opened in this folder:
 Rscript replicate_kanzig.R
 ```
 
-A full run (10,000 bootstrap draws) takes about a minute. For a quick test: `KANZIG_NBOOT=500 Rscript replicate_kanzig.R`.
+A full run (10,000 bootstrap draws) takes about a minute. For a quick test, use `KANZIG_NBOOT=500 Rscript replicate_kanzig.R`.
 
-## What the script does
+## Method
 
-| Step | Paper (Sections 3.1–3.2) | Script |
-|---|---|---|
-| Data | 8 euro-area monthly series, 1999M01–2019M12 | downloaded from [dkaenzig/carbonpolicyshocks](https://github.com/dkaenzig/carbonpolicyshocks) |
-| Variables | HICP energy, GHG emissions, HICP, industrial production, two-year rate, unemployment rate, EUROSTOXX50, Brent deflated by the HICP | same; log levels ×100 except the two rates |
-| Model | VAR(6) in levels, constant, dummy for 2011M07–2012M03 | same, OLS |
-| Instrument | monthly carbon policy surprise, set to zero before 2005 | same |
-| Identification | 2SLS of the residuals on the HICP energy residual, instrumented by the surprise; energy +1% on impact | same |
-| Inference | residual-based moving-block bootstrap (Jentsch and Lunsford, 2019), 10,000 draws, 68% and 90% bands | same; block length 20 |
-| Small-sample bias | correction following Hall (1992) | bootstrap bias correction of the responses: 2 × OLS − bootstrap mean |
+The method follows the author's replication package ([openICPSR 246171-V1](https://doi.org/10.3886/E246171V1), files `s3a_proxyVAR_baseline.m` and `runProxyVAR.m`). It is re-implemented here in R; the author's code is not redistributed.
+
+| Step | What is done |
+|---|---|
+| Data | 8 euro-area monthly series, 1999M01–2019M12, from [dkaenzig/carbonpolicyshocks](https://github.com/dkaenzig/carbonpolicyshocks): HICP energy, GHG emissions, HICP, industrial production, two-year rate, unemployment rate, real EUROSTOXX50, real Brent. Log levels ×100, except the two rates. |
+| Model | VAR(6) in levels with a constant and a dummy for 2011M07–2012M03, estimated by OLS. |
+| Instrument | Monthly carbon policy surprise, set to zero before 2005. |
+| Identification | 2SLS of the VAR residuals on the HICP energy residual, instrumented by the surprise. The shock raises energy prices by 1% on impact. |
+| Bootstrap | Residual-based moving-block bootstrap (Jentsch and Lunsford, 2019): 10,000 draws, block length 20. The surprise is centred over its non-zero values, and draws with fewer than 15 surprises are redrawn. |
+| Bias correction | Point estimate = 2 × OLS − bootstrap median. |
+| Bands | Hall percentile intervals at 68% and 90%: 2 × OLS − bootstrap quantiles. |
+| Shock series | Stock and Watson (2018), built with the bias-corrected impact vector. |
 
 ## Results
 
 ![Replication of Figure 3](output/fig3_irf_carbon_policy_shock.png)
 
-| | Replication | Paper |
-|---|---|---|
-| First stage: robust F-statistic | **16.85** | 16.85 |
-| First stage: R² | **2.38%** | 2.38% |
-| Correlation with Känzig's published shock series | **0.995** | — |
-| GHG emissions, trough | −0.71% (month 15) | about −0.75% |
-| Industrial production, trough | −0.83% (month 16) | nearly −1% |
-| HICP, peak | +0.18% | nearly +0.2% |
-| Unemployment rate, peak | +0.14 pp (month 27) | about +0.15 pp |
-| Stock prices, trough | −2.26% (month 5) | nearly −3% |
+| | Replication | Author's code (package output) | Paper text |
+|---|---|---|---|
+| First stage: robust F-statistic | **16.85** | 16.85 | 16.85 |
+| First stage: R² | **2.38%** | 2.38% | 2.38% |
+| Correlation with the published shock series | **1.0000** | — | — |
+| GHG emissions, trough | −0.75% (month 14) | −0.75% (month 14) | about −0.75% |
+| Industrial production, trough | −0.87% (month 15) | −0.87% (month 15) | nearly −1% |
+| HICP, peak | +0.17% (month 1) | +0.17% (month 1) | nearly +0.2% |
+| Unemployment rate, peak | +0.14 pp (month 25) | +0.14 pp (month 25) | about +0.15 pp |
+| Real stock prices, trough | −2.73% (month 5) | −2.75% (month 5) | nearly −3% |
 
-The first stage and the shock series match the paper exactly or almost exactly ([`output/fig_shock_check.png`](output/fig_shock_check.png)). The responses have the paper's shapes and timing, and lie within its bands. Peaks are slightly smaller, most visibly for stock prices.
+Compared with the responses saved in the author's package, our point estimates differ by at most about 1% of the width of the 90% band, at every horizon and for every variable. The bands are as wide as the author's, to within 3%. The remaining gaps come from the random draws of the bootstrap: the author's MATLAB code and this R script use different random-number streams.
 
-**Why it is not an exact match.** Känzig's public repository holds the data but not the code. Two choices are therefore ours:
-- **Bias correction.** The paper says only "small-sample bias correction, following Hall (1992)". We correct the responses by the bootstrap estimate of their bias. A Kilian (1998)-type correction of the VAR coefficients gave responses that were too persistent.
-- **Block length.** We use 20, from the rule `round(5.03 * T^(1/4))`.
+### A note on the shock series
 
-The uncorrected OLS responses are in the CSV (`point_ols`), and `KANZIG_BIAS=none` turns the correction off. The author's own code is in his replication package on [openICPSR](https://doi.org/10.3886/E246171V1).
+A first version of this replication built the shock from the OLS impact vector and found a correlation of 0.995 with the published series. [`checks/shock_correlation_check.R`](checks/shock_correlation_check.R) tracked the cause down (results in [`output/check_shock_correlation.txt`](output/check_shock_correlation.txt)):
 
-## Why the shock correlation is 0.995 and not 1
-
-[`checks/shock_correlation_check.R`](checks/shock_correlation_check.R) tests this; results are in [`output/check_shock_correlation.txt`](output/check_shock_correlation.txt).
-
-- **The VAR is the same as Känzig's.** His published shock is an exact linear combination of our eight VAR residuals: the regression R² is 1.000000. The data, the sample, the lags, the dummy and the residuals are therefore identical.
-- **Only the impact vector differs slightly.** Rebuilding the shock from our residuals requires a slightly different impact vector, mostly for stock prices (−0.65 against our −0.55) and industrial production (−0.18 against −0.21). These gaps are at most 0.2 bootstrap standard deviations, so they are negligible.
-- **Several explanations are ruled out.** None of these changes brings the correlation closer to 1: the variance estimator, the identification sample, deflating Brent, the 2023 surprise series, residuals from a bias-corrected VAR, or a bias-corrected or bootstrap-median impact vector. Dropping the crisis dummy (0.983) or using 12 lags (0.80) moves it further away, which confirms the baseline specification.
-- **The gap is pure noise**: it has no autocorrelation and is the same before and after 2005. The published shock was most likely computed in a slightly different run of the author's code. Its exact cause cannot be identified without that code.
+- The published shock is an exact linear combination of our VAR residuals, with an R² of 1.000000. The data, the lags and the residuals are therefore identical.
+- Only the impact vector differed. The author builds the shock with the bias-corrected impact vector (2 × OLS − bootstrap median), not the OLS one. With his choice, the correlation is 1.0000.
 
 ## Output files
 
@@ -75,13 +70,14 @@ The uncorrected OLS responses are in the CSV (`point_ols`), and `KANZIG_BIAS=non
 | `output/irf_carbon_policy_shock.csv` | responses by horizon, with bands and the uncorrected OLS estimate |
 | `output/shock_series.csv` | surprise, replicated shock and published shock by month |
 | `output/results_summary.txt` | first-stage statistics and peak responses, side by side with the paper |
+| `output/check_shock_correlation.txt` | the tests behind the note on the shock series |
 | `output/sessionInfo.txt` | R and package versions of the last run |
 
 ## Next: three extensions with the course's tools
 
-1. **Add a factor (FAVAR):** principal components of a large panel (FRED-MD, with ALFRED vintages as a robustness check) added to the VAR.
-2. **Estimate by ridge:** the same identification, with each VAR equation estimated by ridge regression.
-3. **Nonlinear local projections:** polynomials in the surprise and a random forest, to see whether the response depends on the size, the sign and the state of the economy.
+1. **Add a factor (FAVAR).** Principal components of a large panel (FRED-MD, with ALFRED vintages as a robustness check) are added to the VAR.
+2. **Estimate by ridge.** The identification is unchanged, but each VAR equation is estimated by ridge regression.
+3. **Nonlinear local projections.** Polynomials in the surprise and a random forest test whether the response depends on the size and sign of the shock, and on the state of the economy.
 
 ## Data and credit
 
