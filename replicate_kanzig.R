@@ -1,0 +1,273 @@
+# =============================================================================
+#  Replication of the baseline proxy SVAR in
+#  Känzig, D. R. "The Unequal Economic Consequences of Carbon Pricing",
+#  NBER Working Paper 31221 (conditionally accepted, American Economic Review).
+#
+#  Reproduces: Figure 3 (impulse responses to a carbon policy shock),
+#              the first-stage statistics, and the monthly shock series.
+#
+#  HOW TO RUN (one command, nothing to prepare):
+#    in R / RStudio, with this folder as working directory:
+#        source("replicate_kanzig.R")
+#    or in a terminal opened in this folder:
+#        Rscript replicate_kanzig.R
+#
+#  The script downloads Känzig's public data (CC BY 4.0) into data/ and writes
+#  every result into output/. A full run (10,000 bootstrap draws) takes about
+#  a minute; set the environment variable KANZIG_NBOOT=500 for a quick test.
+# =============================================================================
+
+## 0. Settings ------------------------------------------------------------------
+cfg <- list(
+  p        = 6,     # VAR lag order (paper: 6)
+  H        = 36,    # horizons shown in Figure 3 (months)
+  nboot    = as.integer(Sys.getenv("KANZIG_NBOOT", "10000")),  # paper: 10,000
+  block    = NA,    # moving-block length; NA = round(5.03 * T^(1/4))
+  bias     = Sys.getenv("KANZIG_BIAS", "hall"),  # "hall" (bootstrap bias correction) or "none"
+  seed     = 2026,
+  data_dir = "data",
+  out_dir  = "output"
+)
+stopifnot(cfg$bias %in% c("hall", "none"))
+
+pkgs <- c("readxl", "ggplot2")
+missing_pkgs <- pkgs[!vapply(pkgs, requireNamespace, logical(1), quietly = TRUE)]
+if (length(missing_pkgs) > 0) install.packages(missing_pkgs, repos = "https://cloud.r-project.org")
+suppressPackageStartupMessages({ library(readxl); library(ggplot2) })
+
+set.seed(cfg$seed)
+dir.create(cfg$data_dir, showWarnings = FALSE)
+dir.create(cfg$out_dir, showWarnings = FALSE)
+t_start <- Sys.time()
+
+## 1. Download Känzig's data ------------------------------------------------------
+base_url <- "https://raw.githubusercontent.com/dkaenzig/carbonpolicyshocks/main/"
+for (f in c("dataCPS.xlsx", "carbonPolicyShocks.xlsx")) {
+  dest <- file.path(cfg$data_dir, f)
+  if (!file.exists(dest)) {
+    message("Downloading ", f, " ...")
+    download.file(paste0(base_url, f), dest, mode = "wb", quiet = TRUE)
+  }
+}
+
+## 2. Build the VAR dataset (Section 3.2 of the paper) ---------------------------
+raw <- as.data.frame(read_excel(file.path(cfg$data_dir, "dataCPS.xlsx"), sheet = "Data"))
+mon <- as.data.frame(read_excel(file.path(cfg$data_dir, "carbonPolicyShocks.xlsx"), sheet = "Monthly"))
+
+var_names <- c("HICP energy", "GHG emissions", "HICP", "Industrial production",
+               "Two-year rate", "Unemployment rate", "Stock prices", "Oil price")
+var_units <- c("%", "%", "%", "%", "ppt", "ppt", "%", "%")
+
+# Log levels (x100, so responses read in percent), except the two rates in levels.
+Y <- cbind(
+  100 * log(raw$EKESCPENF_SA),                     # HICP energy
+  100 * log(raw$GHGTotal_IP),                      # GHG emissions (monthly, disaggregated)
+  100 * log(raw$EKCPHARMF_SA),                     # HICP headline
+  100 * log(raw$EKIPTOTG),                         # industrial production
+  raw$EMECB2Y,                                     # two-year rate
+  raw$EKESUNEMO,                                   # unemployment rate
+  100 * log(raw$DJSTO50),                          # EUROSTOXX50
+  100 * log(raw$DCOILBRENTEU / raw$EKCPHARMF_SA)   # Brent price deflated by the HICP
+)
+colnames(Y) <- var_names
+dates <- raw$Date                                  # "1999M01" ... "2019M12"
+stopifnot(!anyNA(Y), dates[1] == "1999M01", tail(dates, 1) == "2019M12")
+
+# Instrument: monthly carbon policy surprise, censored to zero before 2005.
+z_full <- mon$Surprise[match(dates, mon$Date)]
+z_full[is.na(z_full)] <- 0
+kanzig_shock <- mon$Shock[match(dates, mon$Date)]  # his published shock, used as a check
+
+# Dummy for the European sovereign debt crisis, July 2011 to March 2012.
+D <- as.numeric(dates >= "2011M07" & dates <= "2012M03")
+
+n <- ncol(Y); p <- cfg$p; Tn <- nrow(Y); Teff <- Tn - p
+z <- z_full[(p + 1):Tn]
+lag_rows <- 2 + seq_len(n * p)                      # rows of B holding lag coefficients
+
+## 3. Helper functions --------------------------------------------------------------
+lag_matrix <- function(Y, p) {
+  Tn <- nrow(Y)
+  do.call(cbind, lapply(seq_len(p), function(l) Y[(p + 1 - l):(Tn - l), , drop = FALSE]))
+}
+
+# OLS VAR in levels with a constant and the crisis dummy. B is (2 + n*p) x n.
+fit_var <- function(Y, p, D) {
+  Tn <- nrow(Y)
+  X  <- cbind(1, D[(p + 1):Tn], lag_matrix(Y, p))
+  Yt <- Y[(p + 1):Tn, , drop = FALSE]
+  B  <- solve(crossprod(X), crossprod(X, Yt))
+  list(B = B, U = Yt - X %*% B)
+}
+
+# Simulate the VAR forward from the first p observations and given residuals.
+simulate_var <- function(B, Y0, U, D, p) {
+  n <- ncol(U); Tn <- nrow(U) + p
+  Acat <- t(B[lag_rows, , drop = FALSE])           # n x (n*p): [A1 A2 ... Ap]
+  Ys <- matrix(0, Tn, n); Ys[1:p, ] <- Y0
+  for (t in (p + 1):Tn) {
+    lags <- as.vector(t(Ys[(t - 1):(t - p), , drop = FALSE]))
+    Ys[t, ] <- B[1, ] + B[2, ] * D[t] + Acat %*% lags + U[t - p, ]
+  }
+  Ys
+}
+
+# External-instrument identification by 2SLS: regress each residual on the
+# energy residual, instrumented by z. Normalisation: s1[1] = 1 (energy +1%).
+identify_s1 <- function(U, z) {
+  Uc <- sweep(U, 2, colMeans(U)); zc <- z - mean(z)
+  as.vector(crossprod(zc, Uc)) / sum(zc * Uc[, 1])
+}
+
+# First stage: energy residual on the surprise, with heteroskedasticity-robust F.
+first_stage <- function(u1, z) {
+  X <- cbind(1, z); XtXi <- solve(crossprod(X))
+  b <- as.vector(XtXi %*% crossprod(X, u1)); e <- as.vector(u1 - X %*% b); m <- length(u1)
+  V0 <- XtXi %*% crossprod(X * e) %*% XtXi
+  c(coef = b[2],
+    F_robust = b[2]^2 / (V0[2, 2] * m / (m - 2)),   # HC1
+    F_ols = b[2]^2 / (sum(e^2) / (m - 2) * XtXi[2, 2]),
+    R2 = 1 - sum(e^2) / sum((u1 - mean(u1))^2))
+}
+
+impulse_responses <- function(B, s1, n, p, H) {
+  A <- lapply(seq_len(p), function(l) t(B[2 + (l - 1) * n + seq_len(n), , drop = FALSE]))
+  Psi <- vector("list", H + 1); Psi[[1]] <- diag(n)
+  for (h in seq_len(H)) {
+    M <- matrix(0, n, n)
+    for (l in seq_len(min(h, p))) M <- M + A[[l]] %*% Psi[[h + 1 - l]]
+    Psi[[h + 1]] <- M
+  }
+  t(vapply(Psi, function(P) as.vector(P %*% s1), numeric(n)))   # (H+1) x n
+}
+
+## 4. Point estimates (OLS) -------------------------------------------------------
+message("Estimating the VAR ...")
+fit <- fit_var(Y, p, D)
+s1  <- identify_s1(fit$U, z)
+fs  <- first_stage(fit$U[, 1], z)
+irf_ols <- impulse_responses(fit$B, s1, n, p, cfg$H)
+
+# Shock series (Stock and Watson, 2018): proportional to s1' Sigma^-1 u_t.
+Sigma <- crossprod(fit$U) / (Teff - nrow(fit$B))
+shock <- as.vector(fit$U %*% solve(Sigma, s1))
+shock <- shock / sd(shock)
+ok <- !is.na(kanzig_shock[(p + 1):Tn])
+corr_shock <- cor(shock[ok], kanzig_shock[(p + 1):Tn][ok])
+
+## 5. Residual-based moving-block bootstrap (Jentsch and Lunsford, 2019) ---------
+# Blocks of (residuals, surprise) are drawn jointly and centred, the VAR is
+# rebuilt recursively, re-estimated, and the shock re-identified in each draw.
+l <- if (is.na(cfg$block)) round(5.03 * Teff^(1 / 4)) else cfg$block
+n_blocks <- ceiling(Teff / l)
+cmU <- t(vapply(1:l, function(j) colMeans(fit$U[j:(Teff - l + j), , drop = FALSE]), numeric(n)))
+cmz <- vapply(1:l, function(j) mean(z[j:(Teff - l + j)]), numeric(1))
+pos <- rep(1:l, n_blocks)[1:Teff]
+
+message("Bootstrap: ", cfg$nboot, " draws, block length ", l, " ...")
+boot <- array(NA_real_, dim = c(cfg$nboot, cfg$H + 1, n))
+for (b in seq_len(cfg$nboot)) {
+  st  <- sample.int(Teff - l + 1, n_blocks, replace = TRUE)
+  idx <- as.vector(outer(0:(l - 1), st, "+"))[1:Teff]
+  Ub  <- fit$U[idx, , drop = FALSE] - cmU[pos, , drop = FALSE]
+  zb  <- z[idx] - cmz[pos]
+  fb  <- fit_var(simulate_var(fit$B, Y[1:p, ], Ub, D, p), p, D)
+  boot[b, , ] <- impulse_responses(fb$B, identify_s1(fb$U, zb), n, p, cfg$H)
+  if (b %% 2000 == 0) message("  ", b, " / ", cfg$nboot)
+}
+
+## 6. Small-sample bias correction (Hall, 1992) and bands --------------------------
+# The OLS responses of a VAR in levels are biased towards too little persistence.
+# The bootstrap estimates that bias; the corrected estimate is 2 * OLS - mean of
+# the draws, and the bootstrap distribution is shifted by the same amount.
+bias_h <- apply(boot, c(2, 3), mean, na.rm = TRUE) - irf_ols
+if (cfg$bias == "none") bias_h[] <- 0
+irf_point <- irf_ols - bias_h
+q <- function(pr) apply(boot, c(2, 3), quantile, probs = pr, na.rm = TRUE) - 2 * bias_h
+bands <- list(q05 = q(0.05), q16 = q(0.16), q84 = q(0.84), q95 = q(0.95))
+colnames(irf_point) <- var_names
+
+## 7. Tables ------------------------------------------------------------------------
+irf_tab <- do.call(rbind, lapply(seq_len(n), function(i) data.frame(
+  variable = var_names[i], unit = var_units[i], horizon = 0:cfg$H,
+  point = irf_point[, i], point_ols = irf_ols[, i], q05 = bands$q05[, i], q16 = bands$q16[, i],
+  q84 = bands$q84[, i], q95 = bands$q95[, i])))
+write.csv(irf_tab, file.path(cfg$out_dir, "irf_carbon_policy_shock.csv"), row.names = FALSE)
+write.csv(data.frame(date = dates[(p + 1):Tn], surprise = z, shock_replicated = shock,
+                     shock_kanzig = kanzig_shock[(p + 1):Tn]),
+          file.path(cfg$out_dir, "shock_series.csv"), row.names = FALSE)
+
+peak <- function(i, fun) { v <- irf_point[, i]; k <- if (fun == "min") which.min(v) else which.max(v)
+  sprintf("%6.2f %-3s at month %2d", v[k], var_units[i], k - 1) }
+summary_lines <- c(
+  "Replication of Känzig, The Unequal Economic Consequences of Carbon Pricing (baseline VAR, Figure 3)",
+  sprintf("Run on %s, %s", format(Sys.time(), "%Y-%m-%d %H:%M"), R.version.string),
+  sprintf("Sample 1999M01-2019M12, VAR(%d) in levels, %d usable months, bias correction: %s",
+          p, Teff, cfg$bias),
+  sprintf("Bootstrap: %d moving-block draws, block length %d, seed %d", cfg$nboot, l, cfg$seed),
+  "",
+  "First stage (energy residual on the surprise)        replication   paper",
+  sprintf("  robust F-statistic                               %8.2f      16.85", fs["F_robust"]),
+  sprintf("  R-squared (percent)                              %8.2f       2.38", 100 * fs["R2"]),
+  "",
+  sprintf("Correlation of the replicated shock with Känzig's published shock: %.3f", corr_shock),
+  "",
+  "Peak responses to a shock raising HICP energy by 1% on impact (paper, Section 4.1):",
+  paste("  GHG emissions        ", peak(2, "min"), "  (paper: about -0.75)"),
+  paste("  Industrial production", peak(4, "min"), "  (paper: nearly -1)"),
+  paste("  HICP                 ", peak(3, "max"), "  (paper: nearly +0.2)"),
+  paste("  Unemployment rate    ", peak(6, "max"), "  (paper: about +0.15)"),
+  paste("  Stock prices         ", peak(7, "min"), "  (paper: nearly -3)"),
+  "",
+  sprintf("Run time: %.1f minutes", as.numeric(difftime(Sys.time(), t_start, units = "mins"))))
+writeLines(summary_lines, file.path(cfg$out_dir, "results_summary.txt"))
+cat(summary_lines, sep = "\n")
+
+## 8. Figures -----------------------------------------------------------------------
+irf_tab$panel <- factor(paste0(irf_tab$variable, " (", irf_tab$unit, ")"),
+                        levels = paste0(var_names, " (", var_units, ")"))
+fig3 <- ggplot(irf_tab, aes(x = horizon)) +
+  geom_hline(yintercept = 0, linewidth = 0.3, colour = "grey40") +
+  geom_ribbon(aes(ymin = q05, ymax = q95, fill = "90% band")) +
+  geom_ribbon(aes(ymin = q16, ymax = q84, fill = "68% band")) +
+  geom_line(aes(y = point, colour = "Point estimate"), linewidth = 0.8) +
+  facet_wrap(~ panel, ncol = 2, scales = "free_y") +
+  scale_fill_manual(NULL, values = c("90% band" = "#c6dbef", "68% band" = "#6baed6")) +
+  scale_colour_manual(NULL, values = c("Point estimate" = "black")) +
+  scale_x_continuous(breaks = seq(0, cfg$H, 6)) +
+  labs(x = "Months after the shock", y = NULL,
+       title = "Impulse responses to a carbon policy shock (replication of Figure 3)",
+       subtitle = sprintf("Shock raises HICP energy by 1%% on impact. First stage: robust F = %.2f, R2 = %.2f%%",
+                          fs["F_robust"], 100 * fs["R2"]),
+       caption = sprintf("VAR(%d) in levels, 1999M01-2019M12; %d moving-block bootstrap draws. Data: Känzig (CC BY 4.0).",
+                         p, cfg$nboot)) +
+  theme_minimal(base_size = 11) +
+  theme(legend.position = "top", panel.grid.minor = element_blank(),
+        strip.text = element_text(face = "bold"), plot.title.position = "plot")
+ggsave(file.path(cfg$out_dir, "fig3_irf_carbon_policy_shock.png"), fig3, width = 7.2, height = 9, dpi = 300)
+
+sdf <- data.frame(date = as.Date(paste0(substr(dates, 1, 4), "-", substr(dates, 6, 7), "-01")), z = z_full)
+sdf <- sdf[sdf$date >= as.Date("2005-01-01"), ]
+fig_s <- ggplot(sdf, aes(date, z)) +
+  geom_hline(yintercept = 0, linewidth = 0.3, colour = "grey40") +
+  geom_col(width = 25, fill = "#2171b5") +
+  labs(x = NULL, y = "Surprise",
+       title = "Monthly carbon policy surprises, 2005-2019",
+       caption = "Sum of daily surprises on EU ETS event days. Data: Känzig (CC BY 4.0).") +
+  theme_minimal(base_size = 11) + theme(panel.grid.minor = element_blank(), plot.title.position = "plot")
+ggsave(file.path(cfg$out_dir, "fig_surprise_series.png"), fig_s, width = 7.2, height = 3.6, dpi = 300)
+
+cdf <- data.frame(date = as.Date(paste0(substr(dates[(p + 1):Tn], 1, 4), "-", substr(dates[(p + 1):Tn], 6, 7), "-01")),
+                  Replication = shock, Kanzig = as.vector(scale(kanzig_shock[(p + 1):Tn])))
+fig_c <- ggplot(cdf, aes(date)) +
+  geom_line(aes(y = Kanzig, colour = "Känzig's published shock"), linewidth = 0.5) +
+  geom_line(aes(y = Replication, colour = "Replication"), linewidth = 0.5, linetype = "22") +
+  scale_colour_manual(NULL, values = c("Känzig's published shock" = "grey30", "Replication" = "#e6550d")) +
+  labs(x = NULL, y = "Standardised shock",
+       title = sprintf("Replicated vs published carbon policy shock (correlation %.3f)", corr_shock)) +
+  theme_minimal(base_size = 11) +
+  theme(legend.position = "top", panel.grid.minor = element_blank(), plot.title.position = "plot")
+ggsave(file.path(cfg$out_dir, "fig_shock_check.png"), fig_c, width = 7.2, height = 3.6, dpi = 300)
+
+writeLines(capture.output(sessionInfo()), file.path(cfg$out_dir, "sessionInfo.txt"))
+message("Done. Results are in ", normalizePath(cfg$out_dir))

@@ -1,0 +1,11 @@
+# Raw data are downloaded by the script from github.com/dkaenzig/carbonpolicyshocks
+data/
+
+# R session files
+.Rhistory
+.RData
+.Rproj.user/
+
+# OS files
+.DS_Store
+Thumbs.db
