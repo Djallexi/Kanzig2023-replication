@@ -1,5 +1,5 @@
-# Raw data are downloaded by the script from github.com/dkaenzig/carbonpolicyshocks
-data/
+# Downloads for the extensions (FRED-MD, ALFRED...) are cached here and not committed
+data/cache/
 
 # R session files
 .Rhistory

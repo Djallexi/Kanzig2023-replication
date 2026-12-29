@@ -9,18 +9,21 @@
 
 suppressPackageStartupMessages(library(readxl))
 set.seed(2026)
-dir.create("data", showWarnings = FALSE); dir.create("output", showWarnings = FALSE)
-base_url <- "https://raw.githubusercontent.com/dkaenzig/carbonpolicyshocks/main/"
-for (f in c("dataCPS.xlsx", "carbonPolicyShocks.xlsx", "legacy/carbonPolicyShocks_legacy.xlsx")) {
-  dest <- file.path("data", basename(f))
-  if (!file.exists(dest)) download.file(paste0(base_url, f), dest, mode = "wb", quiet = TRUE)
+dir.create("data/raw", recursive = TRUE, showWarnings = FALSE); dir.create("output", showWarnings = FALSE)
+# Känzig's files are in data/raw; a missing one is downloaded from the commit in
+# data/manifest.csv, and each is checked against its MD5 there.
+manifest <- read.csv("data/manifest.csv", stringsAsFactors = FALSE)
+for (i in seq_len(nrow(manifest))) {
+  dest <- file.path("data/raw", manifest$file[i])
+  if (!file.exists(dest)) download.file(manifest$url[i], dest, mode = "wb", quiet = TRUE)
+  if (unname(tools::md5sum(dest)) != manifest$md5[i]) stop(dest, " is not the file listed in data/manifest.csv")
 }
 sink("output/check_shock_correlation.txt", split = TRUE)
 
 ## Data and baseline VAR ------------------------------------------------------------
-raw   <- as.data.frame(read_excel("data/dataCPS.xlsx", sheet = "Data"))
-mon   <- as.data.frame(read_excel("data/carbonPolicyShocks.xlsx", sheet = "Monthly"))
-daily <- as.data.frame(read_excel("data/carbonPolicyShocks.xlsx", sheet = "Daily"))
+raw   <- as.data.frame(read_excel("data/raw/dataCPS.xlsx", sheet = "Data"))
+mon   <- as.data.frame(read_excel("data/raw/carbonPolicyShocks.xlsx", sheet = "Monthly"))
+daily <- as.data.frame(read_excel("data/raw/carbonPolicyShocks.xlsx", sheet = "Daily"))
 dates <- raw$Date; p <- 6; Tn <- nrow(raw); keep <- (p + 1):Tn
 
 build_Y <- function(oil = "real")
@@ -128,7 +131,7 @@ print(tab[-1, ], row.names = FALSE)
 cat("\n== 4. Which impact vector reproduces the published shock? ==\n")
 cand <- list("Baseline surprise" = s1)
 for (sh in c("Baseline", "Pct")) {
-  lg <- as.data.frame(read_excel("data/carbonPolicyShocks_legacy.xlsx", sheet = sh))
+  lg <- as.data.frame(read_excel("data/raw/carbonPolicyShocks_legacy.xlsx", sheet = sh))
   zl <- lg$Surprise[match(dates, lg$Date)]; zl[is.na(zl)] <- 0
   cand[[paste0("Legacy 2023 surprise (", sh, ")")]] <- s1_of(U, zl[keep])
 }

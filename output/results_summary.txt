@@ -1,5 +1,5 @@
 Replication of Känzig, The Unequal Economic Consequences of Carbon Pricing (baseline VAR, Figure 3)
-Run on 2026-12-28 14:23, R version 4.5.3 (2026-03-11)
+Run on 2026-12-29 16:02, R version 4.5.3 (2026-03-11)
 Sample 1999M01-2019M12, VAR(6) in levels, 246 usable months, bias correction: TRUE
 Bootstrap: 10000 moving-block draws, block length 20, Matlab's rng(123) stream
 

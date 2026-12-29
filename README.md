@@ -6,7 +6,7 @@ This repository replicates in R the baseline proxy SVAR of Känzig ([NBER WP 312
 
 ## Run it
 
-One file does everything: it downloads the data, estimates the model and writes all the results.
+One file does everything: it checks the data, estimates the model and writes all the results. Apart from installing missing R packages, no internet connection is needed.
 
 ```r
 # R >= 4.1, from this folder (packages readxl and ggplot2 are installed if missing)
@@ -86,6 +86,6 @@ A first version of this replication built the shock from the OLS impact vector a
 
 ## Data and credit
 
-All data come from Diego Känzig's repository and are licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). They are downloaded at run time and not stored here. Please cite:
+All data come from Diego Känzig's repository and are licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). They are stored in `data/raw/`, as published in his repository at commit `d5d1e4c` (5 May 2026). `data/manifest.csv` gives, for each file, its address at that commit, the date it was retrieved and its MD5 and SHA-256 checksums. The scripts check every file against the manifest before using it, and download a missing file from the same commit. Please cite:
 
 > Känzig, Diego R. *The Unequal Economic Consequences of Carbon Pricing.* NBER Working Paper 31221. https://doi.org/10.3386/w31221

@@ -15,8 +15,8 @@
 #    or in a terminal opened in this folder:
 #        Rscript replicate_kanzig.R
 #
-#  The script downloads Känzig's public data (CC BY 4.0) into data/ and writes
-#  every result into output/. A full run (10,000 bootstrap draws) takes about
+#  Känzig's public data (CC BY 4.0) are in data/raw, listed in data/manifest.csv;
+#  the script checks them and writes every result into output/. A full run (10,000 bootstrap draws) takes about
 #  a minute; set the environment variable KANZIG_NBOOT=500 for a quick test.
 # =============================================================================
 
@@ -29,7 +29,8 @@ cfg <- list(
   min_proxy  = 15,     # a bootstrap draw needs at least 15 non-zero surprises
   alpha      = c(0.10, 0.32),  # 90% and 68% bands (Hall percentile intervals)
   seed       = 123,    # Matlab's rng(123) in the author's s3a_proxyVAR_baseline.m
-  data_dir   = "data",
+  data_dir   = "data/raw",
+  manifest   = "data/manifest.csv",
   out_dir    = "output"
 )
 
@@ -38,18 +39,23 @@ missing_pkgs <- pkgs[!vapply(pkgs, requireNamespace, logical(1), quietly = TRUE)
 if (length(missing_pkgs) > 0) install.packages(missing_pkgs, repos = "https://cloud.r-project.org")
 suppressPackageStartupMessages({ library(readxl); library(ggplot2) })
 
-dir.create(cfg$data_dir, showWarnings = FALSE)
+dir.create(cfg$data_dir, recursive = TRUE, showWarnings = FALSE)
 dir.create(cfg$out_dir, showWarnings = FALSE)
 t_start <- Sys.time()
 
-## 1. Download Känzig's data ------------------------------------------------------
-base_url <- "https://raw.githubusercontent.com/dkaenzig/carbonpolicyshocks/main/"
-for (f in c("dataCPS.xlsx", "carbonPolicyShocks.xlsx")) {
-  dest <- file.path(cfg$data_dir, f)
+## 1. Känzig's data ---------------------------------------------------------------
+# The files are in data/raw. A missing file is downloaded from the commit of Känzig's
+# repository given in data/manifest.csv. Every file is checked against its MD5 in the
+# manifest, so the run stops if a file is not the one used for the results.
+manifest <- read.csv(cfg$manifest, stringsAsFactors = FALSE)
+for (i in seq_len(nrow(manifest))) {
+  dest <- file.path(cfg$data_dir, manifest$file[i])
   if (!file.exists(dest)) {
-    message("Downloading ", f, " ...")
-    download.file(paste0(base_url, f), dest, mode = "wb", quiet = TRUE)
+    message("Downloading ", manifest$file[i], " ...")
+    download.file(manifest$url[i], dest, mode = "wb", quiet = TRUE)
   }
+  if (unname(tools::md5sum(dest)) != manifest$md5[i])
+    stop(dest, " is not the file listed in ", cfg$manifest)
 }
 
 ## 2. Build the VAR dataset (Section 3.2; author's modelVariableSpec.m) ----------
