@@ -177,6 +177,40 @@ impulse_responses <- function(B, s1, n, p, H) {
   t(vapply(Psi, function(P) as.vector(P %*% s1), numeric(n)))   # (H+1) x n
 }
 
+# Residual-based moving-block bootstrap (Jentsch and Lunsford, 2019), as in the author's
+# runProxyVAR.m. Blocks of (residuals, surprise) are drawn jointly and centred; the VAR is
+# rebuilt recursively, re-estimated, and the shock re-identified in each draw. A draw with
+# fewer than min_proxy non-zero surprises is redrawn. Draws use Matlab's rng(seed) stream.
+# fit: fit_var() result on the data Y; z: surprise aligned with the VAR residuals.
+# Returns list(boot = nboot x (H+1) x n array of impulse responses, l = block length).
+block_bootstrap <- function(fit, Y, z, D, p, H, nboot, min_proxy, seed) {
+  n <- ncol(Y); Teff <- nrow(fit$U)
+  l <- round(5.03 * Teff^(1 / 4)); n_blocks <- ceiling(Teff / l)
+  pos <- rep(1:l, n_blocks)[1:Teff]
+  cmU <- t(vapply(1:l, function(j) colMeans(fit$U[j:(Teff - l + j), , drop = FALSE]), numeric(n)))
+  # The surprise is centred over its non-zero values only, so zeros stay zeros.
+  cmz <- vapply(1:l, function(j) { s <- z[j:(Teff - l + j)]; mean(s[s != 0]) - mean(z[z != 0]) }, numeric(1))
+
+  message("Bootstrap: ", nboot, " draws, block length ", l, " ...")
+  matlab_rng(seed)                                       # same random stream as the author
+  boot <- array(NA_real_, dim = c(nboot, H + 1, n))
+  b <- 1
+  while (b <= nboot) {
+    st  <- ceiling((Teff - l + 1) * matlab_rand(n_blocks))   # block starts, as in runProxyVAR.m
+    idx <- as.vector(outer(0:(l - 1), st, "+"))[1:Teff]
+    zb  <- z[idx]
+    if (sum(zb != 0) < min_proxy) next                   # too few surprises: draw again
+    nz  <- zb != 0
+    zb[nz] <- zb[nz] - cmz[pos][nz]
+    Ub  <- fit$U[idx, , drop = FALSE] - cmU[pos, , drop = FALSE]
+    fb  <- fit_var(simulate_var(fit$B, Y[1:p, ], Ub, D, p), p, D)
+    boot[b, , ] <- impulse_responses(fb$B, identify_s1(fb$U, zb), n, p, H)
+    if (b %% 2000 == 0) message("  ", b, " / ", nboot)
+    b <- b + 1
+  }
+  list(boot = boot, l = l)
+}
+
 ## 4. Point estimates (OLS) -------------------------------------------------------
 message("Estimating the VAR ...")
 fit <- fit_var(Y, p, D)
@@ -186,31 +220,8 @@ irf_ols <- impulse_responses(fit$B, s1, n, p, cfg$H)
 Sigma <- crossprod(fit$U) / (Teff - nrow(fit$B))         # T - n*p - n_exo
 
 ## 5. Residual-based moving-block bootstrap (Jentsch and Lunsford, 2019) ---------
-# Blocks of (residuals, surprise) are drawn jointly and centred; the VAR is
-# rebuilt recursively, re-estimated, and the shock re-identified in each draw.
-l <- round(5.03 * Teff^(1 / 4)); n_blocks <- ceiling(Teff / l)
-pos <- rep(1:l, n_blocks)[1:Teff]
-cmU <- t(vapply(1:l, function(j) colMeans(fit$U[j:(Teff - l + j), , drop = FALSE]), numeric(n)))
-# The surprise is centred over its non-zero values only, so zeros stay zeros.
-cmz <- vapply(1:l, function(j) { s <- z[j:(Teff - l + j)]; mean(s[s != 0]) - mean(z[z != 0]) }, numeric(1))
-
-message("Bootstrap: ", cfg$nboot, " draws, block length ", l, " ...")
-matlab_rng(cfg$seed)                                     # same random stream as the author
-boot <- array(NA_real_, dim = c(cfg$nboot, cfg$H + 1, n))
-b <- 1
-while (b <= cfg$nboot) {
-  st  <- ceiling((Teff - l + 1) * matlab_rand(n_blocks))   # block starts, as in runProxyVAR.m
-  idx <- as.vector(outer(0:(l - 1), st, "+"))[1:Teff]
-  zb  <- z[idx]
-  if (sum(zb != 0) < cfg$min_proxy) next                 # too few surprises: draw again
-  nz  <- zb != 0
-  zb[nz] <- zb[nz] - cmz[pos][nz]
-  Ub  <- fit$U[idx, , drop = FALSE] - cmU[pos, , drop = FALSE]
-  fb  <- fit_var(simulate_var(fit$B, Y[1:p, ], Ub, D, p), p, D)
-  boot[b, , ] <- impulse_responses(fb$B, identify_s1(fb$U, zb), n, p, cfg$H)
-  if (b %% 2000 == 0) message("  ", b, " / ", cfg$nboot)
-  b <- b + 1
-}
+bs   <- block_bootstrap(fit, Y, z, D, p, cfg$H, cfg$nboot, cfg$min_proxy, cfg$seed)
+boot <- bs$boot; l <- bs$l
 
 ## 6. Bias correction and Hall percentile bands (author's runProxyVAR.m) ---------
 # Matlab's quantile() interpolates as R's type 5.
