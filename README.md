@@ -81,7 +81,7 @@ A first version of this replication built the shock from the OLS impact vector a
 ## Next: three extensions with the course's tools
 
 1. **Add a factor (FAVAR).** Principal components of a large panel (FRED-MD, with ALFRED vintages as a robustness check) are added to the VAR.
-2. **Estimate by ridge.** The identification is unchanged, but each VAR equation is estimated by ridge regression.
+2. **Estimate by ridge.** The identification is unchanged, but each VAR equation is estimated by ridge regression. Done: code, figures and results in [`extensions/`](extensions/README.md).
 3. **Nonlinear local projections.** Polynomials in the surprise and a random forest test whether the response depends on the size and sign of the shock, and on the state of the economy.
 
 ## Data and credit
